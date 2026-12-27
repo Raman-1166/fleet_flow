@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "phase-*"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  backend:
+    name: Backend Tests (Java 21 + MySQL)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_test_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_test_password --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USERNAME: root
+      DB_PASSWORD: ci_root_test_password
+      JWT_SECRET: ci-test-jwt-secret-key-minimum-32-bytes-long-value
+      EUREKA_PREFER_IP: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: "**/pom.xml"
+
+      - name: Run Maven tests across all 9 services
+        run: |
+          set -euo pipefail
+          for mod in eurekaserver customerservice vehicleservice driverservice book-service paymentservice tripservice feedbackservice gatewayservice; do
+            echo "::group::Testing $mod"
+            mvn -f "$mod/pom.xml" -B test
+            echo "::endgroup::"
+          done
+
+  frontend:
+    name: Frontend Audit & Build
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Security audit
+        run: npm audit --audit-level=moderate
+
+      - name: Build production bundle
+        run: npm run build
+
+  docker:
+    name: Validate Compose & Build Images
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Docker Compose configuration & public ports
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example config > /tmp/compose-resolved.yml
+          python3 - <<'EOF'
+          import re
+          with open("/tmp/compose-resolved.yml", encoding="utf-8") as f:
+              text = f.read()
+          matches = list(re.finditer(r"container_name:\s*(\S+)", text))
+          # Verify only frontend container declares host published ports
+          blocks = re.split(r"\n  (?=[a-z-]+:)", text)
+          for block in blocks:
+              if "ports:" in block and "vehicle-rental-nginx" not in block:
+                  raise SystemExit(f"Unexpected public port exposure in block:\n{block}")
+          print("Verified: only frontend (Nginx) exposes public ports.")
+          EOF
+
+      - name: Build container images
+        run: docker compose --env-file .env.example build

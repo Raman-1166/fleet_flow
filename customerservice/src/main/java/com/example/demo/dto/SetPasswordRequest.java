@@ -1,0 +1,44 @@
+package com.example.demo.dto;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
+public class SetPasswordRequest {
+	@NotBlank(message = "Email is required")
+	@Email(message = "Enter a valid email address")
+	private String email;
+
+	@NotBlank(message = "Mobile number is required")
+	@Pattern(regexp = "^[0-9]{7,15}$", message = "Mobile number must be 7 to 15 digits")
+	private String mobile;
+
+	@NotBlank(message = "New password is required")
+	@Size(min = 8, max = 100, message = "Password must be between 8 and 100 characters")
+	private String newPassword;
+
+	public String getEmail() {
+		return email;
+	}
+
+	public void setEmail(String email) {
+		this.email = email;
+	}
+
+	public String getMobile() {
+		return mobile;
+	}
+
+	public void setMobile(String mobile) {
+		this.mobile = mobile;
+	}
+
+	public String getNewPassword() {
+		return newPassword;
+	}
+
+	public void setNewPassword(String newPassword) {
+		this.newPassword = newPassword;
+	}
+}

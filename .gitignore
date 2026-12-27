@@ -1,0 +1,42 @@
+# Environment files & local secrets (keep out of git; only commit .env.example)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*credentials*.json
+*secrets*.yml
+*secrets*.yaml
+*secrets*.properties
+application-local.*
+application-secrets.*
+
+# Maven / Java build artifacts
+target/
+*/target/
+*.class
+*.log
+*.jar
+*.war
+*.nar
+*.ear
+*.zip
+*.tar.gz
+*.rar
+hs_err_pid*
+replay_pid*
+
+# Node / Vite frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# IDE & OS
+.vscode/
+.mtj.tmp/
+*.ctxt
+.DS_Store
