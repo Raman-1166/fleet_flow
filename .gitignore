@@ -40,3 +40,7 @@ frontend/dist/
 .mtj.tmp/
 *.ctxt
 .DS_Store
+
+# Database backups
+backups/
+*.dump.sql
