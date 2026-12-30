@@ -1,0 +1,473 @@
+# ==============================================================================
+# FleetFlow — Render Blueprint (Paid Private Services + Public Gateway)
+#
+# Architecture:
+#   - Frontend: Deploy ./frontend on Vercel (set VITE_API_BASE_URL to the
+#     public URL of fleetflow-gateway).
+#   - MySQL: External managed MySQL 8 (e.g., Aiven / TiDB Cloud / Railway) with
+#     SSL enabled (DB_SSL_MODE=REQUIRED) and the 7 schemas:
+#     customer_db, vehicle_db, driver_db, booking_db, payment_db, trip_db, feedback_db
+#   - Kafka: External managed Kafka (e.g., Aiven / Confluent Cloud) using
+#     SASL_SSL (or SSL mTLS via SPRING_KAFKA_PROPERTIES_SSL_* overrides).
+#
+# Note on Render billing:
+#   - Private services (pserv) require a paid plan (Starter or higher).
+#   - All 9 backend services MUST stay in the same region for private DNS.
+#   - On Render Blueprint sync, fill in all `sync: false` secrets in the UI.
+#   - For mTLS providers (e.g., Aiven cert auth), override
+#     SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL=SSL and add PEM truststore /
+#     keystore env vars on fleetflow-booking and fleetflow-payment.
+# ==============================================================================
+
+envVarGroups:
+  - name: fleetflow-shared
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: EUREKA_PREFER_IP
+        value: "false"
+      - key: FEIGN_CONNECT_TIMEOUT_MS
+        value: "2000"
+      - key: FEIGN_READ_TIMEOUT_MS
+        value: "8000"
+      - key: APP_FEIGN_TIMELIMITER_TIMEOUT_SECONDS
+        value: "8"
+      - key: ACTUATOR_ENDPOINTS
+        value: "health,info"
+      - key: HEALTH_SHOW_DETAILS
+        value: "when-authorized"
+      - key: LOG_LEVEL_ROOT
+        value: "INFO"
+      - key: LOG_LEVEL_APP
+        value: "INFO"
+      - key: SHOW_SQL
+        value: "false"
+
+  - name: fleetflow-db-defaults
+    envVars:
+      - key: DB_SSL_MODE
+        value: "REQUIRED"
+      - key: DB_CREATE_IF_NOT_EXIST
+        value: "true"
+      - key: DB_ALLOW_PUBLIC_KEY_RETRIEVAL
+        value: "true"
+
+services:
+  # ----------------------------------------------------------------------------
+  # Service Discovery (Eureka Server — Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-eureka
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./eurekaserver/Dockerfile
+    dockerContext: ./eurekaserver
+    envVars:
+      - key: PORT
+        value: "8761"
+      - key: SERVER_PORT
+        value: "8761"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-eureka
+      - key: ACTUATOR_ENDPOINTS
+        value: "health,info"
+      - key: HEALTH_SHOW_DETAILS
+        value: "when-authorized"
+      - key: LOG_LEVEL_ROOT
+        value: "INFO"
+      - key: LOG_LEVEL_APP
+        value: "INFO"
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Public API Gateway (Web Service — the ONLY public backend service)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: fleetflow-gateway
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./gatewayservice/Dockerfile
+    dockerContext: ./gatewayservice
+    healthCheckPath: /actuator/health
+    envVars:
+      - fromGroup: fleetflow-shared
+      - key: PORT
+        value: "8087"
+      - key: SERVER_PORT
+        value: "8087"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-gateway
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      # Set to your Vercel URL, e.g. https://fleet-flow.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Customer & Auth Service (Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-customer
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./customerservice/Dockerfile
+    dockerContext: ./customerservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8080"
+      - key: SERVER_PORT
+        value: "8080"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-customer
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: CUSTOMER_DB_NAME
+        value: customer_db
+      - key: JWT_EXPIRATION_MS
+        value: "86400000"
+      - key: ADMIN_BOOTSTRAP_ENABLED
+        value: "true"
+      - key: ADMIN_BOOTSTRAP_NAME
+        value: "System Admin"
+      - key: ADMIN_BOOTSTRAP_EMAIL
+        sync: false
+      - key: ADMIN_BOOTSTRAP_MOBILE
+        sync: false
+      - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Vehicle Service (Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-vehicle
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./vehicleservice/Dockerfile
+    dockerContext: ./vehicleservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8081"
+      - key: SERVER_PORT
+        value: "8081"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-vehicle
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: VEHICLE_DB_NAME
+        value: vehicle_db
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Driver Service (Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-driver
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./driverservice/Dockerfile
+    dockerContext: ./driverservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8082"
+      - key: SERVER_PORT
+        value: "8082"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-driver
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DRIVER_DB_NAME
+        value: driver_db
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Booking Service (Private — Kafka Producer + Outbox)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-booking
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./book-service/Dockerfile
+    dockerContext: ./book-service
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8083"
+      - key: SERVER_PORT
+        value: "8083"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-booking
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: BOOKING_DB_NAME
+        value: booking_db
+      - key: KAFKA_BOOTSTRAP_SERVERS
+        sync: false
+      - key: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL
+        value: "SASL_SSL"
+      - key: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+        sync: false
+      - key: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+        sync: false
+      - key: KAFKA_TOPIC_PARTITIONS
+        value: "3"
+      # Set to 3 on multi-broker clusters like Confluent Cloud if auto-creating topics
+      - key: KAFKA_TOPIC_REPLICAS
+        value: "1"
+      - key: OUTBOX_POLL_DELAY_MS
+        value: "3000"
+      - key: OUTBOX_MAX_RETRIES
+        value: "5"
+      - key: OUTBOX_BACKOFF_BASE_SECONDS
+        value: "5"
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx144m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Payment Service (Private — Kafka Consumer + Razorpay)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-payment
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./paymentservice/Dockerfile
+    dockerContext: ./paymentservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8084"
+      - key: SERVER_PORT
+        value: "8084"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-payment
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: PAYMENT_DB_NAME
+        value: payment_db
+      - key: KAFKA_BOOTSTRAP_SERVERS
+        sync: false
+      - key: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL
+        value: "SASL_SSL"
+      - key: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+        sync: false
+      - key: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+        sync: false
+      - key: KAFKA_TOPIC_PARTITIONS
+        value: "3"
+      # Set to 3 on multi-broker clusters like Confluent Cloud if auto-creating topics
+      - key: KAFKA_TOPIC_REPLICAS
+        value: "1"
+      - key: KAFKA_CONSUMER_MAX_RETRIES
+        value: "3"
+      - key: KAFKA_CONSUMER_RETRY_INITIAL_MS
+        value: "1000"
+      - key: KAFKA_CONSUMER_RETRY_MULTIPLIER
+        value: "2.0"
+      - key: KAFKA_CONSUMER_RETRY_MAX_MS
+        value: "10000"
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_BASE_URL
+        value: "https://api.razorpay.com/v1"
+      - key: RAZORPAY_TEST_MODE_ONLY
+        value: "true"
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx144m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Trip Service (Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-trip
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./tripservice/Dockerfile
+    dockerContext: ./tripservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8085"
+      - key: SERVER_PORT
+        value: "8085"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-trip
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: TRIP_DB_NAME
+        value: trip_db
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+  # ----------------------------------------------------------------------------
+  # Feedback Service (Private)
+  # ----------------------------------------------------------------------------
+  - type: pserv
+    name: fleetflow-feedback
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerfilePath: ./feedbackservice/Dockerfile
+    dockerContext: ./feedbackservice
+    envVars:
+      - fromGroup: fleetflow-shared
+      - fromGroup: fleetflow-db-defaults
+      - key: PORT
+        value: "8086"
+      - key: SERVER_PORT
+        value: "8086"
+      - key: EUREKA_INSTANCE_HOSTNAME
+        value: fleetflow-feedback
+      - key: EUREKA_HOST
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: host
+      - key: EUREKA_PORT
+        fromService:
+          type: pserv
+          name: fleetflow-eureka
+          property: port
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: FEEDBACK_DB_NAME
+        value: feedback_db
+      - key: JAVA_OPTS
+        value: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=32m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"

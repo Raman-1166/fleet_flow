@@ -1,4 +1,4 @@
-const API_BASE = '/api'
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 export const AUTH_STORAGE_KEY = 'vehicle_rental_auth'
 export const LEGACY_STORAGE_KEY = 'vehicle_rental_user'
 

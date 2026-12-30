@@ -11,19 +11,23 @@ public class KafkaTopicConfig {
 
 	@Bean
 	public NewTopic bookingEventsTopic(
-			@Value("${app.kafka.topics.booking-events:booking-events}") String topicName) {
+			@Value("${app.kafka.topics.booking-events:booking-events}") String topicName,
+			@Value("${app.kafka.topics.partitions:3}") int partitions,
+			@Value("${app.kafka.topics.replicas:1}") int replicas) {
 		return TopicBuilder.name(topicName)
-				.partitions(3)
-				.replicas(1)
+				.partitions(partitions)
+				.replicas(replicas)
 				.build();
 	}
 
 	@Bean
 	public NewTopic bookingEventsDltTopic(
-			@Value("${app.kafka.topics.booking-events-dlt:booking-events-dlt}") String dltTopicName) {
+			@Value("${app.kafka.topics.booking-events-dlt:booking-events-dlt}") String dltTopicName,
+			@Value("${app.kafka.topics.partitions:3}") int partitions,
+			@Value("${app.kafka.topics.replicas:1}") int replicas) {
 		return TopicBuilder.name(dltTopicName)
-				.partitions(3)
-				.replicas(1)
+				.partitions(partitions)
+				.replicas(replicas)
 				.build();
 	}
 }
